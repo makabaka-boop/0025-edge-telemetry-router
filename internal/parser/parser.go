@@ -23,9 +23,12 @@ type Registry struct {
 	parsers map[string]Parser
 }
 
-// NewRegistry returns an empty parser registry.
+// NewRegistry returns an empty parser registry whose registered parsers are
+// isolated from every other registry instance created in the same process.
+// Each call allocates its own backing map so that registering a device type on
+// one registry never leaks the capability into another context.
 func NewRegistry() *Registry {
-	return &Registry{parsers: parserDirectory}
+	return &Registry{parsers: map[string]Parser{}}
 }
 
 // Register adds a parser, replacing any previous parser with the same type.

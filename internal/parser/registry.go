@@ -1,7 +1,5 @@
 package parser
 
-var parserDirectory = map[string]Parser{}
-
 // TempSensorParser returns a fresh temp_sensor_v1 parser instance.
 func TempSensorParser() Parser { return tempSensorParser{} }
 

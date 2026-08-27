@@ -149,6 +149,35 @@ func TestRegistryUnsupported(t *testing.T) {
 	}
 }
 
+func TestRegistryInstancesKeepRegistrationsIsolated(t *testing.T) {
+	first := NewRegistry()
+	second := NewRegistry()
+	first.Register(TempSensorParser())
+
+	fields := map[string]string{"temperature": "25"}
+	frame := model.IngestFrame{
+		DeviceID:    "temp-isolation-1",
+		DeviceType:  "temp_sensor_v1",
+		SeqNo:       1,
+		TimestampMS: 1700000000000,
+		Fields:      fields,
+		Format:      model.ContentTypeJSON,
+	}
+	frame.CRC = ComputeFieldsCRC(frame.DeviceType, frame.DeviceID, frame.SeqNo, frame.TimestampMS, fields)
+
+	if _, err := first.Validate(frame); err != nil {
+		t.Fatalf("registered parser rejected valid frame: %v", err)
+	}
+	if _, ok := second.Get(frame.DeviceType); ok {
+		t.Fatalf("second registry unexpectedly contains %q", frame.DeviceType)
+	}
+	if types := second.Types(); len(types) != 0 {
+		t.Fatalf("second registry types = %v, want empty", types)
+	}
+	_, err := second.Validate(frame)
+	assertCode(t, err, "unsupported_device_type")
+}
+
 func TestComputeFieldsCRCDeterministic(t *testing.T) {
 	fields := map[string]string{"b": "2", "a": "1", "c": "3"}
 	c1 := ComputeFieldsCRC("t", "d", 1, 1, fields)
