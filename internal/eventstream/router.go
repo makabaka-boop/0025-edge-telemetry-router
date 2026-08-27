@@ -42,15 +42,6 @@ func NewRouter(dir, criticalFile string, st *store.Store) *Router {
 func (r *Router) Route(ev *model.Event, eventID int64) error {
 	stream := r.streamForSeverity(ev.Severity)
 	ev.RoutedStream = stream.Name()
-	if ev.Severity == model.SeverityError {
-		if fs, ok := stream.(*fileStream); ok {
-			defer func() {
-				if fs.completed != nil {
-					close(fs.completed)
-				}
-			}()
-		}
-	}
 	err := stream.Write(*ev)
 
 	status := model.EventStateRouted
