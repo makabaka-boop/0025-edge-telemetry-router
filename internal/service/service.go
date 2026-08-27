@@ -146,6 +146,12 @@ func (s *Service) Health() error {
 // RouteEvent persists an already-constructed event and dispatches it through
 // the event router, recording a route log. It is used by the offline sweeper so
 // background-generated events follow the same routing path as ingest events.
+//
+// An audit-write failure (the event_route_logs insert was rejected, e.g. by a
+// trigger) is surfaced as an error wrapping eventstream.ErrRouteAudit so the
+// caller can tell the offline sweep did not complete its audit trail, rather
+// than silently reporting success. The event itself is still persisted and its
+// status updated, so the returned id remains valid.
 func (s *Service) RouteEvent(ev *model.Event) (int64, error) {
 	id, err := s.store.InsertEvent(ev)
 	if err != nil {
@@ -153,7 +159,11 @@ func (s *Service) RouteEvent(ev *model.Event) (int64, error) {
 	}
 	if err := s.router.Route(ev, id); err != nil {
 		if errors.Is(err, eventstream.ErrRouteAudit) {
-			return id, nil
+			// The event was persisted but its route audit log could not be
+			// recorded. Return the error (preserving the ErrRouteAudit
+			// identity) so the sweeper reports a failed run instead of
+			// masking an unaudited detection as success.
+			return id, err
 		}
 		return id, model.StoreWriteFailed(err.Error())
 	}
