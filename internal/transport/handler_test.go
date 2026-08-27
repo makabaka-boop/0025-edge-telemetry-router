@@ -96,9 +96,10 @@ func TestIngestUnsupportedContentType400(t *testing.T) {
 
 func TestIngestBinary(t *testing.T) {
 	h := newTestHandler(t)
-	crc := parser.ComputeFieldsCRC("temp_sensor_v1", "dev-bin", 1, time.Now().UnixMilli(), map[string]string{"temperature": "95"})
+	ts := time.Now().UnixMilli()
+	crc := parser.ComputeFieldsCRC("temp_sensor_v1", "dev-bin", 1, ts, map[string]string{"temperature": "95"})
 	payload, _ := json.Marshal(map[string]string{"temperature": "95"})
-	bin := buildBinary("temp_sensor_v1", "dev-bin", 1, time.Now().UnixMilli(), crc, payload)
+	bin := buildBinary("temp_sensor_v1", "dev-bin", 1, ts, crc, payload)
 	rec := doPost(t, h, bin, "application/octet-stream")
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
