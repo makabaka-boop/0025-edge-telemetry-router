@@ -1,0 +1,14 @@
+services:
+  edgetelemetry:
+    build:
+      context: .
+    ports:
+      - "8080:8080"
+    environment:
+      TELEMETRY_PORT: "8080"
+      TELEMETRY_DB_PATH: /data/telemetry.db
+      TELEMETRY_STREAM_DIR: /data/streams
+    volumes:
+      - telemetry-data:/data
+volumes:
+  telemetry-data:
