@@ -1,7 +1,9 @@
 package service
 
 import (
+	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,6 +139,107 @@ func TestOfflineSweepRoutesEvent(t *testing.T) {
 	}
 	if d.State != model.DeviceStateOffline {
 		t.Fatalf("state = %q, want offline", d.State)
+	}
+}
+
+func TestOfflineSweepDoesNotRouteUntilStateUpdateSucceeds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "offline-update-failure.db")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	f := testFrame("temp_sensor_v1", "dev-offline-update-failure", 1, map[string]string{"temperature": "20"})
+	if _, err := st.PersistFrame(f, "temp_sensor_v1", "Temperature Sensor v1", "fw", model.FrameStateProcessed, nil); err != nil {
+		t.Fatalf("persist stale device frame: %v", err)
+	}
+	if err := st.UpdateDeviceState(f.DeviceID, model.DeviceStateNormal, 1000); err != nil {
+		t.Fatalf("make device stale: %v", err)
+	}
+
+	triggerDB, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open trigger connection: %v", err)
+	}
+	t.Cleanup(func() { triggerDB.Close() })
+	if _, err := triggerDB.Exec(`
+		CREATE TRIGGER reject_offline_device_update
+		BEFORE UPDATE ON devices
+		BEGIN
+			SELECT RAISE(ABORT, 'offline state update rejected');
+		END
+	`); err != nil {
+		t.Fatalf("create update-rejecting trigger: %v", err)
+	}
+
+	var routed []model.Event
+	var statesAtRoute []string
+	sweeper := NewOfflineSweep(st, time.Minute, func(ev *model.Event) error {
+		routed = append(routed, *ev)
+		device, getErr := st.GetDevice(ev.DeviceID)
+		if getErr != nil {
+			statesAtRoute = append(statesAtRoute, "get-device-error: "+getErr.Error())
+			return nil
+		}
+		statesAtRoute = append(statesAtRoute, device.State)
+		return nil
+	})
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		err := sweeper.RunOnce()
+		if err == nil {
+			t.Errorf("scan attempt %d returned nil error, want rejected devices update", attempt)
+		} else if !strings.Contains(err.Error(), "offline state update rejected") {
+			t.Errorf("scan attempt %d error = %q, want trigger rejection", attempt, err)
+		}
+
+		device, getErr := st.GetDevice(f.DeviceID)
+		if getErr != nil {
+			t.Fatalf("get device after failed scan %d: %v", attempt, getErr)
+		}
+		if device.State != model.DeviceStateNormal {
+			t.Errorf("device state after failed scan %d = %q, want normal", attempt, device.State)
+		}
+		if got := len(routed); got != 0 {
+			t.Errorf("offline events after failed scan %d = %d, want 0", attempt, got)
+		}
+	}
+
+	if _, err := triggerDB.Exec(`DROP TRIGGER reject_offline_device_update`); err != nil {
+		t.Fatalf("drop update-rejecting trigger: %v", err)
+	}
+	routed = nil
+	statesAtRoute = nil
+
+	if err := sweeper.RunOnce(); err != nil {
+		t.Fatalf("scan after allowing device update: %v", err)
+	}
+	device, err := st.GetDevice(f.DeviceID)
+	if err != nil {
+		t.Fatalf("get device after successful scan: %v", err)
+	}
+	if device.State != model.DeviceStateOffline {
+		t.Errorf("device state after successful scan = %q, want offline", device.State)
+	}
+	if got := len(routed); got != 1 {
+		t.Fatalf("offline events after successful scan = %d, want 1", got)
+	}
+	if routed[0].DeviceID != f.DeviceID {
+		t.Errorf("routed event device = %q, want %q", routed[0].DeviceID, f.DeviceID)
+	}
+	if routed[0].RuleName != "offline_detected" {
+		t.Errorf("routed event rule = %q, want offline_detected", routed[0].RuleName)
+	}
+	if got := statesAtRoute[0]; got != model.DeviceStateOffline {
+		t.Errorf("device state when offline event was routed = %q, want offline", got)
+	}
+
+	if err := sweeper.RunOnce(); err != nil {
+		t.Fatalf("scan after device is offline: %v", err)
+	}
+	if got := len(routed); got != 1 {
+		t.Errorf("offline events after rescanning offline device = %d, want 1", got)
 	}
 }
 

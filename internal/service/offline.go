@@ -33,6 +33,14 @@ func (o *OfflineSweep) RunOnce() error {
 		return err
 	}
 	for _, d := range stale {
+		// Transition the device to offline before any alert is produced. Only
+		// when the state change is persisted do we build and deliver the offline
+		// event, so a failed update leaves no orphaned event or route log and a
+		// retry starts from a clean state. This mirrors the ingest path, which
+		// persists the state migration before emitting its events.
+		if err := o.store.UpdateDeviceState(d.DeviceID, model.DeviceStateOffline, d.LastSeenAtMS); err != nil {
+			return err
+		}
 		ev := model.Event{
 			DeviceID:     d.DeviceID,
 			RuleName:     "offline_detected",
@@ -48,9 +56,6 @@ func (o *OfflineSweep) RunOnce() error {
 			if err := o.route(&ev); err != nil {
 				return err
 			}
-		}
-		if err := o.store.UpdateDeviceState(d.DeviceID, model.DeviceStateOffline, d.LastSeenAtMS); err != nil {
-			return err
 		}
 	}
 	return nil
