@@ -1,6 +1,7 @@
 package eventstream
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -39,6 +40,14 @@ func NewRouter(dir, criticalFile string, st *store.Store) *Router {
 // Route dispatches an event to the appropriate stream and records a route log.
 // It updates the event status to routed or failed accordingly. The event is
 // still persisted even when the stream write fails so the failure is auditable.
+//
+// A failed stream write is not itself returned as an error: the event is marked
+// failed and the failure is recorded for audit, mirroring the ingest path where
+// the frame is still persisted. Persistence failures, however, are returned to
+// the caller. When the store is closed the stream output (e.g. stdout) may
+// still succeed, but the event status will not be updated and no route log will
+// be written; surfacing that error prevents callers from mistaking a silent
+// persistence loss for a successful route.
 func (r *Router) Route(ev *model.Event, eventID int64) error {
 	stream := r.streamForSeverity(ev.Severity)
 	ev.RoutedStream = stream.Name()
@@ -58,8 +67,18 @@ func (r *Router) Route(ev *model.Event, eventID int64) error {
 		log.ErrorMessage = err.Error()
 	}
 	ev.Status = status
-	_ = r.st.UpdateEventStatus(eventID, status, stream.Name())
-	_ = r.st.InsertRouteLog(&log)
+
+	// Persist the routing outcome. These writes are the audit backbone: the
+	// event status must reflect the route result and a route log must exist for
+	// traceability. Swallowing these errors would let a closed or broken store
+	// produce a "successful" route with no status update and no audit row, so
+	// the first persistence failure is propagated with its cause intact.
+	if perr := r.st.UpdateEventStatus(eventID, status, stream.Name()); perr != nil {
+		return fmt.Errorf("update event status: %w", perr)
+	}
+	if perr := r.st.InsertRouteLog(&log); perr != nil {
+		return fmt.Errorf("insert route log: %w", perr)
+	}
 	return nil
 }
 

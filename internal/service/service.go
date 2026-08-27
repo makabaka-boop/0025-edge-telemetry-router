@@ -58,7 +58,7 @@ func (s *Service) Ingest(f model.IngestFrame, raw []byte) (*model.IngestResult, 
 	// seq_no) pair before touching any other state. This mirrors the store's
 	// unique constraint but surfaces the 409 earlier and without side effects.
 	if dup, err := s.store.FrameExists(f.DeviceID, f.SeqNo); err != nil {
-		return nil, model.StoreWriteFailed(err.Error())
+		return nil, model.StoreWriteFailedWith(err, "check duplicate")
 	} else if dup {
 		return nil, model.DuplicateSequence(f.DeviceID)
 	}
@@ -78,7 +78,7 @@ func (s *Service) Ingest(f model.IngestFrame, raw []byte) (*model.IngestResult, 
 		if err == store.ErrDuplicateSequence {
 			return nil, model.DuplicateSequence(f.DeviceID)
 		}
-		return nil, model.StoreWriteFailed(err.Error())
+		return nil, model.StoreWriteFailedWith(err, "persist frame")
 	}
 
 	// Evaluate rules.
@@ -87,7 +87,7 @@ func (s *Service) Ingest(f model.IngestFrame, raw []byte) (*model.IngestResult, 
 	// Persist state change if migration occurred.
 	if eval.NewState != previousState {
 		if err := s.store.UpdateDeviceState(f.DeviceID, eval.NewState, store.NowMS()); err != nil {
-			return nil, model.StoreWriteFailed(err.Error())
+			return nil, model.StoreWriteFailedWith(err, "update device state")
 		}
 	}
 
@@ -97,10 +97,10 @@ func (s *Service) Ingest(f model.IngestFrame, raw []byte) (*model.IngestResult, 
 		ev := eval.Events[i]
 		id, err := s.store.InsertEvent(&ev)
 		if err != nil {
-			return nil, model.StoreWriteFailed(err.Error())
+			return nil, model.StoreWriteFailedWith(err, "persist event")
 		}
 		if err := s.router.Route(&ev, id); err != nil {
-			return nil, model.StoreWriteFailed(err.Error())
+			return nil, model.StoreWriteFailedWith(err, "route event")
 		}
 		eventIDs = append(eventIDs, id)
 	}
@@ -148,10 +148,10 @@ func (s *Service) Health() error {
 func (s *Service) RouteEvent(ev *model.Event) (int64, error) {
 	id, err := s.store.InsertEvent(ev)
 	if err != nil {
-		return 0, model.StoreWriteFailed(err.Error())
+		return 0, model.StoreWriteFailedWith(err, "persist event")
 	}
 	if err := s.router.Route(ev, id); err != nil {
-		return id, model.StoreWriteFailed(err.Error())
+		return id, model.StoreWriteFailedWith(err, "route event")
 	}
 	return id, nil
 }
