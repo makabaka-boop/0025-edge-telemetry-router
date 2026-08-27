@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -64,6 +65,138 @@ func TestIngestSuccess202(t *testing.T) {
 	}
 	if res.Status != model.FrameStateProcessed {
 		t.Fatalf("status = %q", res.Status)
+	}
+}
+
+type gatedBodyReader struct {
+	reader  *bytes.Reader
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func newGatedBodyReader(payload []byte) *gatedBodyReader {
+	return &gatedBodyReader{
+		reader:  bytes.NewReader(payload),
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+}
+
+func (r *gatedBodyReader) Read(p []byte) (int, error) {
+	r.once.Do(func() { close(r.started) })
+	<-r.release
+	return r.reader.Read(p)
+}
+
+func TestIngestUnknownContentLengthWaitsForCompleteJSONBody(t *testing.T) {
+	payload := jsonFrameBody(
+		"temp_sensor_v1",
+		"streamed-device",
+		1,
+		map[string]string{"temperature": "95"},
+	)
+
+	t.Run("known content length", func(t *testing.T) {
+		h := newTestHandler(t)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/ingest", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", model.ContentTypeJSON)
+		req.ContentLength = int64(len(payload))
+		rec := httptest.NewRecorder()
+
+		h.ServeHTTP(rec, req)
+
+		assertAcceptedAndProcessed(t, h, rec, "streamed-device")
+	})
+
+	t.Run("unknown content length", func(t *testing.T) {
+		h := newTestHandler(t)
+		body := newGatedBodyReader(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/ingest", body)
+		req.Header.Set("Content-Type", model.ContentTypeJSON)
+		req.ContentLength = -1
+		rec := httptest.NewRecorder()
+		done := make(chan struct{})
+
+		go func() {
+			h.ServeHTTP(rec, req)
+			close(done)
+		}()
+
+		select {
+		case <-body.started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("handler did not start reading the streaming request body")
+		}
+		close(body.release)
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("handler did not finish after the complete payload was released")
+		}
+
+		assertAcceptedAndProcessed(t, h, rec, "streamed-device")
+	})
+}
+
+func assertAcceptedAndProcessed(t *testing.T, h *Handler, rec *httptest.ResponseRecorder, deviceID string) {
+	t.Helper()
+	if rec.Code != http.StatusAccepted {
+		var apiErr model.APIError
+		if err := json.Unmarshal(rec.Body.Bytes(), &apiErr); err == nil && apiErr.Message != "" {
+			t.Fatalf("ingest status = %d, code = %q, message = %q", rec.Code, apiErr.Code, apiErr.Message)
+		}
+		t.Fatalf("ingest status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	var ingest model.IngestResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &ingest); err != nil {
+		t.Fatalf("decode ingest response: %v", err)
+	}
+	if ingest.Status != model.FrameStateProcessed {
+		t.Fatalf("ingest result status = %q, want %q", ingest.Status, model.FrameStateProcessed)
+	}
+
+	deviceReq := httptest.NewRequest(http.MethodGet, "/api/v1/devices/"+deviceID, nil)
+	deviceRec := httptest.NewRecorder()
+	h.ServeHTTP(deviceRec, deviceReq)
+	if deviceRec.Code != http.StatusOK {
+		t.Fatalf("device status = %d, body = %s", deviceRec.Code, deviceRec.Body.String())
+	}
+	var device struct {
+		DeviceID   string            `json:"device_id"`
+		State      string            `json:"state"`
+		LastFields map[string]string `json:"last_fields"`
+	}
+	if err := json.Unmarshal(deviceRec.Body.Bytes(), &device); err != nil {
+		t.Fatalf("decode device response: %v", err)
+	}
+	if device.DeviceID != deviceID {
+		t.Fatalf("device id = %q, want %q", device.DeviceID, deviceID)
+	}
+	if device.State != model.DeviceStateWarning {
+		t.Fatalf("device state = %q, want %q", device.State, model.DeviceStateWarning)
+	}
+	if device.LastFields["temperature"] != "95" {
+		t.Fatalf("last temperature = %q, want 95", device.LastFields["temperature"])
+	}
+
+	eventsReq := httptest.NewRequest(http.MethodGet, "/api/v1/events?device_id="+deviceID, nil)
+	eventsRec := httptest.NewRecorder()
+	h.ServeHTTP(eventsRec, eventsReq)
+	if eventsRec.Code != http.StatusOK {
+		t.Fatalf("events status = %d, body = %s", eventsRec.Code, eventsRec.Body.String())
+	}
+	var page struct {
+		Items []model.EventItem `json:"items"`
+		Total int64             `json:"total"`
+	}
+	if err := json.Unmarshal(eventsRec.Body.Bytes(), &page); err != nil {
+		t.Fatalf("decode events response: %v", err)
+	}
+	if page.Total == 0 || len(page.Items) == 0 {
+		t.Fatalf("processed frame produced no queryable events: total=%d items=%d", page.Total, len(page.Items))
 	}
 }
 

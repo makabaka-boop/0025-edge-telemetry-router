@@ -2,7 +2,6 @@
 package transport
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -45,14 +44,14 @@ func (h *Handler) ingest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, model.Internal("method not allowed"))
 		return
 	}
-	var body []byte
-	var err error
-	if r.ContentLength < 0 {
-		readResult := <-readStreamingBody(r)
-		body, err = readResult.Body, readResult.Err
-	} else {
-		body, err = parser.ReadAll(r.Body, maxBodyBytes)
-	}
+	// Read the full body, bounded by maxBodyBytes. This covers both known
+	// length and streamed (unknown length / chunked transfer) telemetry: the
+	// LimitReader drains r.Body until EOF in both cases. The previous code
+	// routed unknown-length requests through an async helper that derived its
+	// context from r.Context() and cancelled it as soon as the helper
+	// returned, racing ahead of the read goroutine and surfacing every
+	// streamed frame as 400 "unable to read body".
+	body, err := parser.ReadAll(r.Body, maxBodyBytes)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, model.Malformed("unable to read body"))
 		return
@@ -80,12 +79,6 @@ func (h *Handler) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, res)
-}
-
-func readStreamingBody(r *http.Request) <-chan parser.ReadResult {
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	return parser.ReadAllContext(ctx, r.Body, maxBodyBytes)
 }
 
 func (h *Handler) events(w http.ResponseWriter, r *http.Request) {
