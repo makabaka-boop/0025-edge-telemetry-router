@@ -1,0 +1,9 @@
+.git
+vendor/
+node_modules/
+*.log
+data/
+dist/
+out/
+edgetelemetry
+framegen
